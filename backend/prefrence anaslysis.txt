@@ -1,0 +1,422 @@
+import { useState, useEffect, useCallback } from "react";
+import axios from "axios";
+import { Link, useNavigate } from "react-router-dom";
+//Props Validations
+import PropTypes from "prop-types";
+// MUI components
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import Button from "@mui/material/Button";
+import Switch from "@mui/material/Switch";
+//import component
+import FiltersHeaderLabel from "../components/common/FiltersHeaderLabel";
+import Header from "../components/common/Header";
+import Loader from "../components/common/Loader";
+import MainNavigation from "../components/common/MainNavigation";
+import FilterAcrossProductsToggleComponent from "../components/common/FilterAcrossProductsToggleComponent";
+import Reset from "../components/common/Reset";
+import TTestDialog from "../components/common/TTest/TTestDialog";
+import ViewToggle from "../components/common/ViewToggle";
+import FullScreenConatiner from "../components/layouts/FullScreenConatiner";
+import AnalysisTable from "../components/common/analysisModule/AnalysisTable";
+import AnalysisChart from "../components/common/analysisModule/chart/AnalysisChart";
+// redux
+import { useSelector, useDispatch } from "react-redux";
+import { loadPreferenceAnalysisResultState, loadDefaultPreferenceAnalysisResultState, loadIsPreferenceAnalysisResultLoadingState } from "store/features/analysisResultsSlice";
+import { resetTTestStore } from "store/features/ttestSlice";
+import { loadPreferenceRemovedKpiListState } from "store/features/analysisKpiSlice";
+import { showNotification } from "store/features/notificationSlice";
+// utils
+import GetPreferenceResult from "../utils/apis/GetPreferenceResult";
+
+function PreferenceAnalysis({ headerTitle = "" }) {
+    const dispatch = useDispatch();
+    const navigate = useNavigate();
+    const selectedStudy = useSelector((state) => state.studyDataStore.selectedStudies);
+    const isLoading = useSelector((state) => state.analysisResultsStore.isPreferenceAnalysisResultLoading);
+    const productsSecondaryDataState = useSelector((state) => state.analysisResultsStore.preferenceAnalysisResult);
+    const productsOrder = useSelector((state) => state.productsInfoStore.productsOrder);
+    const productCategoryData = useSelector((state) => state.settingsStore.productCategory);
+    const productCategoryId = productCategoryData?.value || null;
+    // Analysis type
+    const analysisTypeValue = useSelector((state) => state.analysisTypeSelectionStore.preferenceAnalysisTypeValue);
+    const [isTableShown, setIsTableShown] = useState(true);
+    const [dataMappingData, setDataMappingData] = useState([]);
+    const [isDataMappingDataLoading, setIsDataMappingDataLoading] = useState(false);
+    // t-test details
+    const [tTestResult, setTTestResult] = useState([]);
+    const [testLabel, setTestLabel] = useState("");
+    const [isFisher, setIsFisher] = useState(false);
+    const [legends, setLegends] = useState([]);
+    // toggles
+    const [isPercentageToggle, setIsPercentageToggle] = useState(false);
+    const [isSignificanceToggle, setIsSignificanceToggle] = useState(false);
+    const [activeTab, setActiveTab] = useState(""); // Added back
+    const btnArr = ["preferenceAnalysis", "fragranceAssociation", "agreementkpi", "productPreferenceAnalysis"];
+    
+    const handlePercentageToggle = () => {
+        setIsPercentageToggle(!isPercentageToggle);
+    };
+    
+    const handleSignificanceToggle = () => {
+        setIsSignificanceToggle(!isSignificanceToggle);
+    };
+    
+    const clearResult = useCallback(() => {
+        setTTestResult([]);
+        setTestLabel("");
+        dispatch(resetTTestStore());
+    }, [dispatch]);
+    
+    const clearTtest = useCallback(
+        (product, type) => {
+            // clear t test
+            if (type === "consumerFilterAll") {
+                clearResult();
+            } else if (type === "consumerFilter") {
+                const tTestPro = tTestResult?.[0]?.colors?.map((datum) => datum.productCode) || [];
+                const cfPc = product?.split("_")?.join(" ") || "";
+                if (tTestPro.indexOf(cfPc) !== -1) {
+                    clearResult();
+                }
+            }
+        },
+        [clearResult, tTestResult]
+    );
+    
+    const getPreferenceResult = useCallback(
+        async ({ product = null, coreDataId = null, type = null, consumerFilter = null, pcs = [], selectedStudy = [], allAnalysisData = {} }) => {
+            clearTtest(product, type);
+            dispatch(loadIsPreferenceAnalysisResultLoadingState(true));
+            const preferenceResult = await GetPreferenceResult({
+                product,
+                coreDataId,
+                type,
+                consumerFilter,
+                pcs,
+                selectedStudy,
+                productsSecondaryDataState: allAnalysisData?.preferenceAnalysisResult || [],
+                productsOrder,
+                productCategoryId,
+                isPercentage: isPercentageToggle,
+            });
+            if (preferenceResult) {
+                await dispatch(loadPreferenceAnalysisResultState([...preferenceResult]));
+                if (!type) {
+                    dispatch(loadDefaultPreferenceAnalysisResultState([...preferenceResult]));
+                }
+            }
+            dispatch(loadIsPreferenceAnalysisResultLoadingState(false));
+        },
+        [dispatch, productCategoryId, productsOrder, clearTtest, isPercentageToggle]
+    );
+    
+    // Handle error function
+    const handleError = useCallback(
+        (type, error) => {
+            dispatch(showNotification({ severity: type, data: error }));
+        },
+        [dispatch]
+    );
+    
+    useEffect(() => {
+        async function fetchDataMappingData() {
+            try {
+                let url = process.env.REACT_APP_SERVER_PATH + `/data-mappings/all/?archive=false&uniq=true&variable_category=${encodeURIComponent("Preference Analysis")}`;
+                if (productCategoryId) {
+                    url += `&product_category=${productCategoryId}`;
+                }
+                setIsDataMappingDataLoading(true);
+                await axios
+                    .get(url)
+                    .then(async (res) => {
+                        // Sort the data mapping based on predefined order
+                        const sortedData = sortPreferenceDataMapping(res.data);
+                        setDataMappingData(sortedData);
+                        setIsDataMappingDataLoading(false);
+                    })
+                    .catch((error) => {
+                        handleError("error", error);
+                        setIsDataMappingDataLoading(false);
+                    });
+            } catch (error) {
+                handleError("error", error);
+                setIsDataMappingDataLoading(false);
+            }
+        }
+        
+        const fetchAnalysisResult = async () => {
+            if (!productsSecondaryDataState.length) {
+                await getPreferenceResult({
+                    product: null,
+                    coreDataId: null,
+                    type: null,
+                    consumerFilter: null,
+                    pcs: [],
+                    selectedStudy,
+                    allAnalysisData: [],
+                });
+            }
+        };
+        
+        if (selectedStudy.length === 0) {
+            navigate("/public/deohut/studies");
+        } else {
+            fetchAnalysisResult();
+            fetchDataMappingData();
+        }
+    }, [selectedStudy, productsSecondaryDataState, productCategoryId, getPreferenceResult, handleError, navigate]);
+    
+    // Clear the removed KPI data from the Redux store on page change to reset the default view.
+    useEffect(() => {
+        return () => {
+            dispatch(loadPreferenceRemovedKpiListState([]));
+        };
+    }, [dispatch]);
+    
+    // Function to sort preference variables based on predefined order
+    const sortPreferenceDataMapping = (data) => {
+        const predefinedOrder = [
+            "Fragrance Strength",
+            "Fragrance Freshness", 
+            "Armpit with least Body Odour",
+            "Armpit most protected from Body Odour"
+        ];
+        
+        if (!data || !data.columns) return data;
+        
+        const sortedColumns = [...data.columns].sort((a, b) => {
+            const indexA = predefinedOrder.indexOf(a.macroCategory);
+            const indexB = predefinedOrder.indexOf(b.macroCategory);
+            
+            // If both are in predefined order, sort by that order
+            if (indexA !== -1 && indexB !== -1) {
+                return indexA - indexB;
+            }
+            // If only A is in predefined order, it comes first
+            if (indexA !== -1) return -1;
+            // If only B is in predefined order, it comes first
+            if (indexB !== -1) return 1;
+            
+            // If neither are in predefined order, sort alphabetically
+            return a.macroCategory.localeCompare(b.macroCategory);
+        });
+        
+        return {
+            ...data,
+            columns: sortedColumns
+        };
+    };
+    
+    return (
+        <>
+            {(isLoading || isDataMappingDataLoading) && <Loader />}
+            <Header
+                title={headerTitle}
+                isStudySelected={true}
+            />
+            <div
+                className="ms-4 me-4 mb-0 mt-3 background-color-white box-shadow--2 d-flex"
+                style={{
+                    borderRadius: "5px",
+                }}
+            >
+                <FiltersHeaderLabel multipleLabel={true} />
+            </div>
+            <FullScreenConatiner>
+                <div
+                    className=""
+                    style={{
+                        width: 150,
+                        display: "flex",
+                        alignItems: "center",
+                        position: "absolute",
+                        zIndex: 1,
+                    }}
+                >
+                    <Link to="/public/deohut/studies">
+                        <div
+                            className="p-2 liner-light-blue-background color-white"
+                            style={{
+                                borderRadius: "50%",
+                                position: "relative",
+                                top: -15,
+                                left: -15,
+                                cursor: "pointer",
+                            }}
+                        >
+                            <span>
+                                <ArrowBackIcon className="color-white" />
+                            </span>
+                        </div>
+                    </Link>
+                </div>
+                <div
+                    className="card-btns"
+                    style={{ padding: "20px 20px 20px 20px" }}
+                >
+                    <div
+                        style={{
+                            display: "flex",
+                            zIndex: 9,
+                        }}
+                    >
+                        <div
+                            style={{
+                                marginBottom: "5px",
+                                marginRight: "5px",
+                            }}
+                        >
+                            <ViewToggle
+                                value={isTableShown}
+                                setValue={setIsTableShown}
+                                labels={["Table", "Chart"]}
+                            />
+                        </div>
+                    </div>
+                    <div>
+                        {/* Percentage Toggle */}
+                        <Button
+                            size="small"
+                            className="custom-btn custom-btn-outlined-2 color-blue me-4 bold-content"
+                            variant="outlined"
+                        >
+                            Percentage
+                            <Switch
+                                size="small"
+                                checked={isPercentageToggle}
+                                onChange={handlePercentageToggle}
+                            />
+                        </Button>
+                        
+                        {/* Significance Toggle */}
+                        <Button
+                            size="small"
+                            className="custom-btn custom-btn-outlined-2 color-blue me-4 bold-content"
+                            variant="outlined"
+                        >
+                            Significance
+                            <Switch
+                                size="small"
+                                checked={isSignificanceToggle}
+                                onChange={handleSignificanceToggle}
+                            />
+                        </Button>
+                        
+                        <FilterAcrossProductsToggleComponent />
+                        
+                        <TTestDialog
+                            variableCategory="Preference Analysis"
+                            functionsSettings={{
+                                setIsFisher: setIsFisher,
+                                setLegends: setLegends,
+                                setTTestResult: setTTestResult,
+                                setTestLabel: setTestLabel,
+                                clearResult: clearResult,
+                            }}
+                            analysisLevelData={{
+                                moduleName: "preference",
+                                analysisTypeValue: analysisTypeValue,
+                                boxAnalysisTypeSelection: [],
+                                boxAnalysisSelection: {},
+                                isPercentage: isPercentageToggle,
+                            }}
+                            tabData={{
+                                productsSecondaryDataState: productsSecondaryDataState,
+                            }}
+                        />
+                        
+                        <Reset clearTTestResult={clearResult} />
+                    </div>
+                </div>
+                {productsSecondaryDataState.length !== 0 && dataMappingData.length !== 0 && (
+                    <>
+                        <div
+                            style={{
+                                minHeight: "calc(100vh - 300px)",
+                                padding: "20px",
+                            }}
+                        >
+                            {isTableShown ? (
+                                <>
+                                    <AnalysisTable
+                                        productsSecondaryData={productsSecondaryDataState}
+                                        handleFilterSubmit={getPreferenceResult}
+                                        selectedStudy={selectedStudy}
+                                        analysisLevelData={{
+                                            tableConfig: {
+                                                stickyColumns: ["Attribute Area", "Attribute"],
+                                            },
+                                            moduleName: "preference",
+                                            analysisTypeValue: analysisTypeValue,
+                                            mappings: dataMappingData.columns,
+                                            isPercentage: isPercentageToggle,
+                                        }}
+                                        tTest={{
+                                            tTestLegends: legends,
+                                            isFisher: isFisher,
+                                            tTestResult: tTestResult,
+                                            testLabel: testLabel,
+                                            showSignificance: isSignificanceToggle,
+                                        }}
+                                        settings={{
+                                            activeTab: activeTab,
+                                            setActiveTab: setActiveTab,
+                                        }}
+                                    />
+                                </>
+
+                            ) : (
+                                <AnalysisChart
+                                    productsSecondaryData={productsSecondaryDataState}
+                                    analysisLevelData={{
+                                        moduleName: "preference",
+                                        analysisTypeValue: analysisTypeValue,
+                                        boxAnalysisTypeSelection: [],
+                                        boxAnalysisSelection: {},
+                                        mappings: dataMappingData.columns,
+                                        isPercentage: isPercentageToggle,
+                                    }}
+                                    settings={{
+                                        activeTab: activeTab,
+                                        setActiveTab: setActiveTab,
+                                    }}
+                                    tTest={{
+                                        tTestLegends: legends,
+                                        isFisher: isFisher,
+                                        tTestResult: tTestResult,
+                                        testLabel: testLabel,
+                                    }}
+                                />
+                            )}
+                        </div>
+                    </>
+
+                )}
+                <div
+                    style={{
+                        position: "relative",
+                        top: "5px",
+                        marginTop: "30px",
+                    }}
+                >
+                    <MainNavigation
+                        buttons={btnArr}
+                        btnDisabledObj={{
+                            preferenceAnalysis: true,
+                            fragranceAssociation: true,
+                            agreementkpi: true,
+                            productPreferenceAnalysis: true,
+                        }}
+                    />
+                </div>
+            </FullScreenConatiner>
+        </>
+    );
+}
+
+// Typechecking props for the PreferenceAnalysis
+PreferenceAnalysis.propTypes = {
+    headerTitle: PropTypes.string,
+};
+
+export default PreferenceAnalysis;
